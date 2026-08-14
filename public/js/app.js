@@ -917,7 +917,11 @@
     const catBadge = `<span class="badge badge-${article.category}">${escapeHtml(article.category)}</span>`;
     const sevBadge = `<span class="badge badge-severity-${article.severity}">${article.severity}</span>`;
     const sectorBadge = article.sector ? `<span class="badge badge-sector">${escapeHtml(article.sector)}</span>` : '';
-    const actorBadge = article.threat_actors ? article.threat_actors.split(',').map(a => `<span class="badge badge-actor">${escapeHtml(a.trim())}</span>`).join('') : '';
+    // Threat actors render as a distinct label
+    const actorBadge = article.threat_actors ? article.threat_actors.split(',').map(a => {
+      const name = a.trim();
+      return `<span class="badge badge-actor" title="Threat actor">${escapeHtml(name)}</span>`;
+    }).join('') : '';
     const cveLink = article.cve_id ? `<a href="https://nvd.nist.gov/vuln/detail/${article.cve_id}" target="_blank" rel="noopener" class="cve-link">${article.cve_id}</a>` : '';
     const pocBadge = article.has_poc ? '<span class="badge badge-poc">PoC Available</span>' : '';
 
