@@ -6,6 +6,8 @@ It runs on a single small server with SQLite and can be hosted for free.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+**Live instance (invite-only):** https://threatpulse-30w8.onrender.com — registration needs an invite code, and on the free plan the first load after a quiet period can take about 50 seconds. To try it without an invite, run it yourself (see [Quick start](#quick-start)).
+
 ---
 
 ## Features
