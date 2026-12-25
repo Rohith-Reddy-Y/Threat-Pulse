@@ -3,7 +3,7 @@
 const { state, calls, reset } = require('./helpers/stubs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { checkArticle, extractLinks } = require('../src/poc-check');
+const { checkArticle, extractLinks, scanPage, findPocWording } = require('../src/poc-check');
 
 const b64 = (s) => Buffer.from(s).toString('base64');
 const now = new Date().toISOString();
@@ -81,7 +81,62 @@ test('search hits that do not mention the CVE are dropped; no links means verdic
     'https://api.github.com/repos/random/scanner/readme': readme('A generic scanner'),
     'https://api.github.com/repos/random/scanner': repo({ description: 'generic' }),
   });
-  const r = await checkArticle(article());
+  const r = await checkArticle(article({ title: 'Acme VPN flaw CVE-2026-1111 patched', description: 'Update to 9.2.' }));
+  assert.equal(r.verdict, 'none');
+  assert.equal(r.links.length, 0);
+});
+
+test('article wording alone gives verdict "mentioned" with the quoted sentence', async () => {
+  reset();
+  web({
+    'https://news.example/acme': { data: '<html><nav>menu</nav><p>Researchers at Foo published a proof-of-concept exploit for the flaw on Tuesday.</p></html>' },
+    'https://api.github.com/search/repositories': { data: { items: [] } },
+  });
+  const r = await checkArticle(article({ title: 'Acme VPN flaw CVE-2026-1111', description: 'Patch now.' }));
+  assert.equal(r.verdict, 'mentioned');
+  assert.equal(r.mentionsPoc, true);
+  assert.match(r.wording[0], /published a proof-of-concept exploit/);
+});
+
+test('"no public PoC" is not counted as a PoC', async () => {
+  reset();
+  web({
+    'https://news.example/acme': { data: '<p>The vendor said it is not aware of any public exploit. There is no PoC yet.</p>' },
+    'https://api.github.com/search/repositories': { data: { items: [] } },
+  });
+  const r = await checkArticle(article({ title: 'Acme VPN flaw CVE-2026-1111', description: 'Patch now.' }));
+  assert.equal(r.verdict, 'none');
+  assert.equal(r.mentionsPoc, false);
+  assert.ok(r.notes.some((n) => /no public PoC/.test(n)));
+});
+
+test('exploit links stored from NVD references are checked', async () => {
+  reset();
+  web({
+    'https://nvd.nist.gov/vuln/detail/CVE-2026-1111': { data: 'nvd page' },
+    'https://api.github.com/search/repositories': { data: { items: [] } },
+    'https://api.github.com/repos/bob/acme-rce/contents': contents(['exploit.py']),
+    'https://api.github.com/repos/bob/acme-rce/readme': readme('Acme RCE'),
+    'https://api.github.com/repos/bob/acme-rce': repo({ description: 'Acme RCE' }),
+  });
+  const r = await checkArticle(article({ url: 'https://nvd.nist.gov/vuln/detail/CVE-2026-1111', title: 'CVE-2026-1111', description: 'RCE in Acme VPN.',
+    poc_refs: JSON.stringify(['https://github.com/bob/acme-rce', 'https://seclists.org/fulldisclosure/2026/Nov/1']) }));
+  assert.equal(r.verdict, 'verified');
+  const gh = r.links.find((l) => l.kind === 'github');
+  assert.equal(gh.source, 'nvd-reference');
+  assert.ok(r.links.some((l) => l.kind === 'reference' && /seclists/.test(l.url)));
+});
+
+test('an unrelated GitHub link in a blog footer is not a PoC', async () => {
+  reset();
+  web({
+    'https://news.example/acme': { data: `<p>Acme fixed a bug.</p>${'x'.repeat(3000)}<footer><a href="https://github.com/newsco/site">GitHub</a></footer>` },
+    'https://api.github.com/repos/newsco/site/contents': contents(['index.js']),
+    'https://api.github.com/repos/newsco/site/readme': readme('Our website'),
+    'https://api.github.com/repos/newsco/site': repo({ description: 'Website source' }),
+    'https://api.github.com/search/repositories': { data: { items: [] } },
+  });
+  const r = await checkArticle(article({ title: 'Acme update', description: 'Bug fixes.', cve_id: null }));
   assert.equal(r.verdict, 'none');
   assert.equal(r.links.length, 0);
 });
@@ -120,4 +175,43 @@ test('the checker only talks to public URLs (private article URL is not fetched)
   const r = await checkArticle(article({ url: 'http://127.0.0.1/admin', cve_id: null, title: 'x', description: 'y' }));
   assert.ok(!calls.axiosGet.some((c) => c.url.startsWith('http://127.0.0.1')));
   assert.equal(r.verdict, 'none');
+});
+
+test('page scan finds technique research with no CVE: tool released on GitHub', async () => {
+  reset();
+  web({
+    'https://blog.example/edr-bypass': { data: `<article><p>We found a new way to blind EDR by abusing kernel callbacks.</p>
+      <p>We released the tool on GitHub so defenders can test the technique: <a href="https://github.com/labs/callback-blind">callback-blind</a>.</p></article>
+      ${'x'.repeat(3000)}<footer><a href="https://github.com/bloglabs">GitHub</a></footer>` },
+  });
+  const r = await scanPage({ url: 'https://blog.example/edr-bypass', title: 'Blinding EDR with kernel callbacks', description: 'New research.' });
+  assert.equal(r.fetched, true);
+  assert.match(r.quotes[0], /released the tool on GitHub/);
+  assert.deepEqual(r.links.map((l) => l.key), ['labs/callback-blind']);
+  assert.equal(calls.axiosGet.filter((c) => c.url.includes('api.github.com')).length, 0, 'no GitHub API use');
+});
+
+test('wording: negations and tool-release phrasing', () => {
+  assert.equal(findPocWording('Microsoft has not released a PoC.').quotes.length, 0);
+  assert.equal(findPocWording('Follow us on GitHub for updates.').quotes.length, 0);
+  assert.equal(findPocWording('The code is now available on GitHub.').quotes.length, 1);
+  assert.equal(findPocWording('We published a GitHub repository with the bypass tool.').quotes.length, 1);
+});
+
+test('page scan: listing other people\'s tools, sidebars and blog-index URLs are not PoCs', async () => {
+  reset();
+  web({
+    'https://www.synacktiv.example/aws-forensics': { data: `<nav><a href="https://github.com/Synacktiv">Github</a></nav>
+      <article><p>Several tools help with enumeration. The Stratus-red-team tool covers attack techniques:
+      <a href="https://github.com/DataDog/stratus-red-team">stratus</a>. We also used <a href="https://github.com/nccgroup/scoutsuite">ScoutSuite</a>.</p></article>
+      <aside class="related"><p>Rikugan: free, open-source, 678 stars on GitHub. A PoC is available.</p></aside>` },
+  });
+  const r = await scanPage({ url: 'https://www.synacktiv.example/aws-forensics', title: 'AWS Forensics: what you need to know', description: 'Cloud forensics.' });
+  assert.equal(r.fetched, true);
+  assert.deepEqual(r.quotes, []);
+  assert.deepEqual(r.links, []);
+  reset();
+  const f = await scanPage({ url: 'https://objective-see.example/blog.html#blogEntry9', title: 'Monitoring process creation', description: 'Kernel.' });
+  assert.equal(f.fetched, false, 'list page with #fragment: feed text only');
+  assert.equal(calls.axiosGet.length, 0);
 });

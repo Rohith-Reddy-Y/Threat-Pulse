@@ -171,6 +171,25 @@ function initializeSchema() {
       checked_at TEXT DEFAULT (datetime('now'))
     );
 
+    -- Background page scan for PoC / tool-release wording (one row per URL)
+    CREATE TABLE IF NOT EXISTS poc_scans (
+      url TEXT PRIMARY KEY,
+      found INTEGER DEFAULT 0,
+      scanned_at TEXT DEFAULT (datetime('now'))
+    );
+
+    -- Admin review of PoC tracker items: approved (sent to Jira) or declined.
+    -- Keyed by the story's canonical URL so every user's copy shares one decision.
+    CREATE TABLE IF NOT EXISTS poc_decisions (
+      story_key TEXT PRIMARY KEY,
+      article_id INTEGER,
+      status TEXT NOT NULL,
+      decided_by INTEGER,
+      decided_at TEXT DEFAULT (datetime('now')),
+      jira_key TEXT,
+      jira_url TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS ai_cache (
       cache_key TEXT PRIMARY KEY,
       response TEXT,
@@ -299,6 +318,10 @@ function initializeSchema() {
   try { d.prepare('ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0').run(); } catch(e) { /* already exists */ }
   // Forced password changes were removed (they looped on ephemeral hosting); clear legacy flags.
   try { d.prepare('UPDATE users SET must_change_password = 0 WHERE must_change_password != 0').run(); } catch(e) { /* ignore */ }
+  // Exploit / PoC links supplied by the source (e.g. NVD references tagged "Exploit")
+  try { d.prepare('ALTER TABLE articles ADD COLUMN poc_refs TEXT').run(); } catch(e) { /* already exists */ }
+  // Malware-sample uploads were wrongly flagged as PoCs
+  try { d.prepare("UPDATE articles SET has_poc = 0 WHERE has_poc = 1 AND source_name LIKE 'MalwareBazaar%'").run(); } catch(e) { /* ignore */ }
   // When the password last changed (unix seconds): access tokens issued earlier are rejected.
   try { d.prepare('ALTER TABLE users ADD COLUMN password_changed_at INTEGER DEFAULT 0').run(); } catch(e) { /* already exists */ }
 
@@ -882,8 +905,8 @@ function insertArticle(article) {
   enrichArticle(article);
   try {
     const result = getDb().prepare(`
-      INSERT INTO articles (url_hash, title, description, url, source_name, source_type, source_id, user_id, author, published_date, category, severity, cve_id, is_patched, has_poc, tags, mitre_ids, iocs, sector, threat_actors, title_key)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO articles (url_hash, title, description, url, source_name, source_type, source_id, user_id, author, published_date, category, severity, cve_id, is_patched, has_poc, tags, mitre_ids, iocs, sector, threat_actors, title_key, poc_refs)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       urlHash,
       article.title || 'Untitled',
@@ -905,7 +928,8 @@ function insertArticle(article) {
       article.iocs || null,
       article.sector || null,
       article.threat_actors || null,
-      key || null
+      key || null,
+      article.poc_refs || null
     );
     return { id: result.lastInsertRowid, success: true, isNew: true };
   } catch (err) {
@@ -987,18 +1011,138 @@ function getPocCheck(articleId) {
 function getPocTrackerArticles(sinceIso, limit = 60) {
   return getDb().prepare(
     `SELECT a.id, a.title, a.url, substr(a.description, 1, 1500) AS description, a.severity, a.category, a.threat_actors,
-            a.mitre_ids, a.cve_id, a.has_poc, a.is_patched, a.sector, a.published_date, a.source_name, a.source_type,
+            a.mitre_ids, a.cve_id, a.has_poc, a.is_patched, a.sector, a.published_date, a.source_name, a.source_type, a.poc_refs,
             p.verdict AS poc_verdict, p.result AS poc_result
        FROM articles a LEFT JOIN poc_checks p ON p.article_id = a.id
-      WHERE a.published_date >= ? AND (a.has_poc = 1 OR p.verdict IN ('verified', 'suspicious'))
+      WHERE a.published_date >= ?
+        AND a.source_name NOT LIKE 'MalwareBazaar%'
+        AND (a.has_poc = 1 OR a.poc_refs IS NOT NULL OR p.verdict IN ('verified', 'suspicious', 'mentioned'))
       ORDER BY a.published_date DESC LIMIT ?`
   ).all(sinceIso, Math.max(1, Math.min(500, limit | 0)));
+}
+
+function getPocDecisions(keys) {
+  const out = new Map();
+  const list = [...new Set(keys)].filter(Boolean);
+  for (let i = 0; i < list.length; i += 400) {
+    const chunk = list.slice(i, i + 400);
+    const rows = getDb().prepare(`SELECT * FROM poc_decisions WHERE story_key IN (${chunk.map(() => '?').join(',')})`).all(...chunk);
+    for (const r of rows) out.set(r.story_key, r);
+  }
+  return out;
+}
+function getPocDecision(key) {
+  return getDb().prepare('SELECT * FROM poc_decisions WHERE story_key = ?').get(key) || null;
+}
+function setPocDecision(key, { articleId, status, userId, jiraKey = null, jiraUrl = null }) {
+  getDb().prepare(
+    `INSERT INTO poc_decisions (story_key, article_id, status, decided_by, decided_at, jira_key, jira_url)
+     VALUES (?, ?, ?, ?, datetime('now'), ?, ?)
+     ON CONFLICT(story_key) DO UPDATE SET article_id = excluded.article_id, status = excluded.status, decided_by = excluded.decided_by,
+       decided_at = excluded.decided_at, jira_key = COALESCE(excluded.jira_key, poc_decisions.jira_key), jira_url = COALESCE(excluded.jira_url, poc_decisions.jira_url)`
+  ).run(key, articleId || null, status, userId || null, jiraKey, jiraUrl);
+  return getPocDecision(key);
+}
+function clearPocDecision(key) {
+  // An item already sent to Jira keeps its link; only "declined" can be undone.
+  return getDb().prepare("DELETE FROM poc_decisions WHERE story_key = ? AND status = 'declined'").run(key).changes > 0;
+}
+
+// Recent articles/blogs whose page hasn't been scanned for PoC wording yet (one per URL)
+function getArticlesToScanForPoc(limit = 30) {
+  return getDb().prepare(
+    `SELECT MIN(a.id) AS id, a.url, MAX(a.title) AS title, MAX(substr(a.description, 1, 3000)) AS description
+       FROM articles a LEFT JOIN poc_scans s ON s.url = a.url
+      WHERE s.url IS NULL AND a.fetched_date >= datetime('now', '-3 days')
+        AND a.url LIKE 'http%'
+        AND a.source_name NOT LIKE 'MalwareBazaar%' AND a.source_name NOT LIKE 'NVD%' AND a.source_name NOT LIKE 'CISA Known%'
+      GROUP BY a.url ORDER BY MAX(a.published_date) DESC LIMIT ?`
+  ).all(Math.max(1, Math.min(200, limit | 0)));
+}
+// Record a page scan; when PoC evidence was found, flag every copy of the article
+// and store the evidence as an (unvalidated) PoC check unless one already exists.
+function savePocScan(url, scan) {
+  const d = getDb();
+  const found = scan.quotes.length > 0 || scan.links.length > 0;
+  d.prepare(`INSERT INTO poc_scans (url, found, scanned_at) VALUES (?, ?, datetime('now'))
+    ON CONFLICT(url) DO UPDATE SET found = excluded.found, scanned_at = excluded.scanned_at`).run(url, found ? 1 : 0);
+  if (!found) return 0;
+  const ids = d.prepare('SELECT id FROM articles WHERE url = ?').all(url).map((r) => r.id);
+  const result = JSON.stringify({
+    verdict: 'mentioned', auto: true,
+    links: scan.links.map((l) => ({ url: l.deep || l.url, kind: l.kind, source: 'article', via: null, status: 'unverified',
+      reasons: ['Linked next to PoC / tool wording in the article; not validated yet'], stars: null, updated: null, cveMatch: [], files: [] })),
+    cves: [], mentionsPoc: scan.quotes.length > 0, wording: scan.quotes, denied: [],
+    notes: ['Found by the automatic page scan. Click "Check PoC" to validate the links.'], rateLimited: false, checkedAt: new Date().toISOString(),
+  });
+  const ins = d.prepare(`INSERT INTO poc_checks (article_id, verdict, result, checked_at) VALUES (?, 'mentioned', ?, datetime('now'))
+    ON CONFLICT(article_id) DO NOTHING`);
+  for (const id of ids) {
+    d.prepare('UPDATE articles SET has_poc = 1 WHERE id = ?').run(id);
+    ins.run(id, result);
+  }
+  return ids.length;
+}
+
+// When the scan rules change: drop the automatic (page-scan) results, recompute the
+// feed-wording PoC flag, and let the scanner look at recent pages again.
+const POC_SCAN_VERSION = '2';
+function resetAutoPocScans(detectWording) {
+  const d = getDb();
+  if (getSetting('poc_scan_version') === POC_SCAN_VERSION) return 0;
+  const rows = d.prepare(`SELECT a.id, a.title, a.description, a.source_name, a.poc_refs FROM poc_checks p JOIN articles a ON a.id = p.article_id
+                           WHERE p.result LIKE '%"auto":true%'`).all();
+  const upd = d.prepare('UPDATE articles SET has_poc = ? WHERE id = ?');
+  const del = d.prepare('DELETE FROM poc_checks WHERE article_id = ?');
+  d.transaction(() => {
+    for (const a of rows) {
+      del.run(a.id);
+      const keep = a.poc_refs || /^(NVD|CISA Known)/i.test(a.source_name || '') || detectWording(a.title, a.description);
+      upd.run(keep ? 1 : 0, a.id);
+    }
+    d.prepare('DELETE FROM poc_scans').run();
+  })();
+  setSetting('poc_scan_version', POC_SCAN_VERSION);
+  return rows.length;
+}
+
+// Keep the database small on the free plan (512 MB RAM, backups load the whole file):
+// drop articles older than `days`, except ones a person worked on (reviewed, escalated,
+// approved/declined in the PoC tracker). Returns the number deleted.
+function pruneOldArticles(days) {
+  const n = parseInt(days, 10);
+  if (!Number.isInteger(n) || n < 7) return 0;
+  const d = getDb();
+  const cutoff = `-${n} days`;
+  let deleted = 0;
+  d.transaction(() => {
+    deleted = d.prepare(`
+      DELETE FROM articles
+       WHERE fetched_date < datetime('now', ?)
+         AND (published_date IS NULL OR published_date < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))
+         AND id NOT IN (SELECT article_id FROM article_reviews)
+         AND id NOT IN (SELECT article_id FROM poc_decisions WHERE article_id IS NOT NULL)`).run(cutoff, cutoff).changes;
+    d.prepare('DELETE FROM poc_checks WHERE article_id NOT IN (SELECT id FROM articles)').run();
+    d.prepare("DELETE FROM poc_scans WHERE scanned_at < datetime('now', ?)").run(cutoff);
+  })();
+  return deleted;
+}
+
+function getPocTrackerArticle(id) {
+  return getDb().prepare(
+    `SELECT a.id, a.title, a.url, substr(a.description, 1, 3000) AS description, a.severity, a.category, a.threat_actors,
+            a.mitre_ids, a.cve_id, a.has_poc, a.is_patched, a.sector, a.published_date, a.source_name, a.source_type, a.poc_refs,
+            p.verdict AS poc_verdict, p.result AS poc_result
+       FROM articles a LEFT JOIN poc_checks p ON p.article_id = a.id WHERE a.id = ?`
+  ).get(id) || null;
 }
 
 function getUncheckedPocArticles(limit = 5) {
   return getDb().prepare(
     `SELECT a.* FROM articles a LEFT JOIN poc_checks p ON p.article_id = a.id
-      WHERE a.has_poc = 1 AND p.article_id IS NULL AND a.published_date >= datetime('now', '-30 days')
+      WHERE (a.has_poc = 1 OR a.poc_refs IS NOT NULL) AND (p.article_id IS NULL OR p.result LIKE '%"auto":true%')
+        AND a.published_date >= datetime('now', '-30 days')
+        AND a.source_name NOT LIKE 'MalwareBazaar%'
       ORDER BY a.published_date DESC LIMIT ?`
   ).all(Math.max(1, Math.min(50, limit | 0)));
 }
@@ -1521,6 +1665,15 @@ module.exports = {
   getPocCheck,
   getPocTrackerArticles,
   getUncheckedPocArticles,
+  getPocTrackerArticle,
+  getArticlesToScanForPoc,
+  resetAutoPocScans,
+  pruneOldArticles,
+  savePocScan,
+  getPocDecisions,
+  getPocDecision,
+  setPocDecision,
+  clearPocDecision,
   getGeoArticles,
   getDb,
   initializeSchema,

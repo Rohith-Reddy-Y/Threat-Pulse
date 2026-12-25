@@ -1,21 +1,40 @@
 {
   "name": "threatpulse",
   "version": "1.0.0",
-  "description": "ThreatPulse — Real-time Threat Intelligence Aggregation Platform",
+  "description": "ThreatPulse: open-source threat-intelligence platform that collects security news, maps it to MITRE ATT&CK, finds and verifies PoC exploits, and files research stories in Jira",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "test": "sh tests/run-all.sh"
   },
   "keywords": [
-    "threat-intelligence",
-    "cybersecurity",
-    "vulnerability",
+    "aggregator",
     "cve",
-    "aggregator"
+    "cybersecurity",
+    "detection-engineering",
+    "jira",
+    "mitre-attack",
+    "open-source",
+    "poc",
+    "proof-of-concept",
+    "rss",
+    "threat-intelligence",
+    "vulnerability"
   ],
-  "author": "Rohit",
+  "author": "Rohith Reddy",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rohith-Reddy-Y/ThreatPulse.git"
+  },
+  "homepage": "https://github.com/Rohith-Reddy-Y/ThreatPulse#readme",
+  "bugs": {
+    "url": "https://github.com/Rohith-Reddy-Y/ThreatPulse/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
     "axios": "^1.7.0",
