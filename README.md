@@ -41,7 +41,7 @@ It runs on a single small server with SQLite and can be hosted for free.
 Requirements: **Node.js 20+** (or Docker).
 
 ```bash
-git clone https://github.com/Rohith-Reddy-Y/ThreatPulse.git
+git clone https://github.com/Rohith-Reddy-Y/Threat-Pulse.git
 cd ThreatPulse
 npm ci
 cp .env.example .env        # then edit .env (at least JWT_SECRET for production)

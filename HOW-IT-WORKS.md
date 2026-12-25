@@ -120,7 +120,7 @@ Think of it like a **restaurant**:
 4. **Fixed the data sources** — repaired broken feeds, removed dead ones, added detection-focused
    blogs, and wired up abuse.ch with its new API key.
 5. **Refreshed the UI** — cleaner steel-blue/teal theme with a light/dark toggle.
-6. **Put the code on GitHub** — `https://github.com/Rohith-Reddy-Y/ThreatPulse`.
+6. **Put the code on GitHub** — `https://github.com/Rohith-Reddy-Y/Threat-Pulse`.
 7. **Containerized it** — wrote a `Dockerfile` + `docker-compose.yml` so it runs anywhere with one command.
 8. **Created a free cloud server** — a GCP Always-Free VM.
 9. **Deployed with Docker** — installed Docker on the VM, pulled the code, ran `docker compose up`.

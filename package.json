@@ -26,11 +26,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Rohith-Reddy-Y/ThreatPulse.git"
+    "url": "git+https://github.com/Rohith-Reddy-Y/Threat-Pulse.git"
   },
-  "homepage": "https://github.com/Rohith-Reddy-Y/ThreatPulse#readme",
+  "homepage": "https://github.com/Rohith-Reddy-Y/Threat-Pulse#readme",
   "bugs": {
-    "url": "https://github.com/Rohith-Reddy-Y/ThreatPulse/issues"
+    "url": "https://github.com/Rohith-Reddy-Y/Threat-Pulse/issues"
   },
   "engines": {
     "node": ">=20"

@@ -53,7 +53,7 @@ sudo netfilter-persistent save
 
 ### 3. Deploy ThreatPulse
 ```bash
-git clone https://github.com/Rohith-Reddy-Y/ThreatPulse.git
+git clone https://github.com/Rohith-Reddy-Y/Threat-Pulse.git
 cd ThreatPulse
 
 # create your secrets file

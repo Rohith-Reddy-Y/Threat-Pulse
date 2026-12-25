@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   ping:
     # Only the original repo pings its own deployment; forks skip this job.
-    if: github.repository == 'Rohith-Reddy-Y/ThreatPulse'
+    if: github.repository == 'Rohith-Reddy-Y/Threat-Pulse'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
